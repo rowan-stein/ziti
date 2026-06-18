@@ -144,6 +144,15 @@ func (self *LinkManager) RouterReportedLink(reportedLink *ctrl_pb.RouterLinks_Ro
 
 	link, _ := self.Get(reportedLink.Id)
 	if link != nil && link.Iteration >= reportedLink.Iteration {
+		// Update router pointers — the link may have been created with a
+		// database-loaded router before it connected. Now that it's reporting
+		// links, it's connected and has version info, routerLinks, etc.
+		if src != nil && src.Connected.Load() {
+			link.Src = src
+		}
+		if dst != nil && dst.Connected.Load() {
+			link.Dst.Store(dst)
+		}
 		return link, false
 	}
 
@@ -303,6 +312,18 @@ func (lt *linkTable) allInMode(mode LinkMode) []*Link {
 
 func (lt *linkTable) remove(link *Link) bool {
 	return lt.links.RemoveCb(link.Id, func(key string, v *Link, exists bool) bool {
-		return v != nil && v.Iteration == link.Iteration
+		match := v != nil && v.Iteration == link.Iteration
+		if exists && !match {
+			// Predicate mismatch is normally a safe race: a newer iteration
+			// arrived between the caller's Get and this RemoveCb. But it can
+			// also leave a phantom link in the table when the caller expected
+			// removal. Log so the next phantom-link incident has a trail.
+			pfxlog.Logger().
+				WithField("linkId", link.Id).
+				WithField("requestedIteration", link.Iteration).
+				WithField("currentIteration", v.Iteration).
+				Info("linkTable.remove: iteration mismatch, link not removed")
+		}
+		return match
 	})
 }

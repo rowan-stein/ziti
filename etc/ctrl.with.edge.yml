@@ -8,12 +8,20 @@ network:
   # Defaults to 1 minute
   routerConnectChurnLimit: 1m
 
-  # Controls the bounded pool used for router connection setup (link building, presence
-  # notifications, terminator validation). If the pool is full when a router connects, the
-  # connection is rejected and the router retries with its normal backoff.
+  # Bounded pool for router connection setup (ConnectRouter).
   #routerConnectPool:
-    #queueSize:  1    # keep small so excess connections are rejected fast
-    #maxWorkers: 200  # max concurrent router connect setup workers
+    #queueSize:  1
+    #maxWorkers: 200
+
+  # Bounded pool for router-originated gossip and canary message processing.
+  #routerEventsPool:
+    #queueSize:  1024
+    #maxWorkers: 50
+
+  # Bounded pool for peer controller events (gossip deltas, digests).
+  #peerEventsPool:
+    #queueSize:  1
+    #maxWorkers: 10
 
 # `trustDomain` is used to name and uniquely identify a network. Its main use is as a trust domain in SPIFFE ids.
 # Defining it here is only for single controller environments that are not configured for high

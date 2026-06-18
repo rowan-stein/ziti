@@ -38,6 +38,10 @@ const (
 	DefaultOptionsRouterMessagingQueueSize   = 100
 	DefaultOptionsRouterConnectPoolMaxWorkers = 200
 	DefaultOptionsRouterConnectPoolQueueSize  = 1
+	DefaultOptionsRouterEventsPoolMaxWorkers  = 50
+	DefaultOptionsRouterEventsPoolQueueSize   = 1024
+	DefaultOptionsPeerEventsPoolMaxWorkers    = 10
+	DefaultOptionsPeerEventsPoolQueueSize     = 1
 	DefaultOptionsRouteTimeout               = 10 * time.Second
 
 	DefaultOptionsSmartRerouteCap          = 4
@@ -66,10 +70,21 @@ type NetworkConfig struct {
 		QueueSize  uint32
 		MaxWorkers uint32
 	}
+	RouterEventsPool struct {
+		QueueSize  uint32
+		MaxWorkers uint32
+	}
+	PeerEventsPool struct {
+		QueueSize  uint32
+		MaxWorkers uint32
+	}
 	Smart struct {
 		RerouteFraction float32
 		RerouteCap      uint32
 		MinCostDelta    uint32
+	}
+	HostMetrics struct {
+		Enabled bool
 	}
 }
 
@@ -94,6 +109,20 @@ func DefaultNetworkConfig() *NetworkConfig {
 		}{
 			QueueSize:  DefaultOptionsRouterConnectPoolQueueSize,
 			MaxWorkers: DefaultOptionsRouterConnectPoolMaxWorkers,
+		},
+		RouterEventsPool: struct {
+			QueueSize  uint32
+			MaxWorkers uint32
+		}{
+			QueueSize:  DefaultOptionsRouterEventsPoolQueueSize,
+			MaxWorkers: DefaultOptionsRouterEventsPoolMaxWorkers,
+		},
+		PeerEventsPool: struct {
+			QueueSize  uint32
+			MaxWorkers uint32
+		}{
+			QueueSize:  DefaultOptionsPeerEventsPoolQueueSize,
+			MaxWorkers: DefaultOptionsPeerEventsPoolMaxWorkers,
 		},
 		RouterConnectChurnLimit: DefaultOptionsRouterConnectChurnLimit,
 		RouteTimeout:            DefaultOptionsRouteTimeout,
@@ -236,6 +265,88 @@ func LoadNetworkConfig(src map[interface{}]interface{}) (*NetworkConfig, error) 
 			}
 		} else {
 			logrus.Errorf("invalid 'routerConnectPool' stanza")
+		}
+	}
+
+	if value, found := src["routerEventsPool"]; found {
+		if submap, ok := value.(map[interface{}]interface{}); ok {
+			if value, found := submap["queueSize"]; found {
+				if queueSize, ok := value.(int); ok {
+					if queueSize < 0 {
+						return nil, fmt.Errorf("invalid value for 'routerEventsPool.queueSize', must be greater than or equal to 0")
+					}
+					if queueSize > OptionsRouterCommMaxQueueSize {
+						return nil, fmt.Errorf("invalid value for 'routerEventsPool.queueSize', must be less than or equal to %v", OptionsRouterCommMaxQueueSize)
+					}
+					options.RouterEventsPool.QueueSize = uint32(queueSize)
+				} else {
+					return nil, fmt.Errorf("invalid value for 'routerEventsPool.queueSize'")
+				}
+			}
+
+			if value, found := submap["maxWorkers"]; found {
+				if maxWorkers, ok := value.(int); ok {
+					if maxWorkers < 1 {
+						return nil, fmt.Errorf("invalid value for 'routerEventsPool.maxWorkers', must be greater than 0")
+					}
+					if maxWorkers > OptionsRouterCommMaxWorkers {
+						return nil, fmt.Errorf("invalid value for 'routerEventsPool.maxWorkers', must be less than or equal to %v", OptionsRouterCommMaxWorkers)
+					}
+					options.RouterEventsPool.MaxWorkers = uint32(maxWorkers)
+				} else {
+					return nil, fmt.Errorf("invalid value for 'routerEventsPool.maxWorkers'")
+				}
+			}
+		} else {
+			logrus.Errorf("invalid 'routerEventsPool' stanza")
+		}
+	}
+
+	if value, found := src["peerEventsPool"]; found {
+		if submap, ok := value.(map[interface{}]interface{}); ok {
+			if value, found := submap["queueSize"]; found {
+				if queueSize, ok := value.(int); ok {
+					if queueSize < 0 {
+						return nil, fmt.Errorf("invalid value for 'peerEventsPool.queueSize', must be greater than or equal to 0")
+					}
+					if queueSize > OptionsRouterCommMaxQueueSize {
+						return nil, fmt.Errorf("invalid value for 'peerEventsPool.queueSize', must be less than or equal to %v", OptionsRouterCommMaxQueueSize)
+					}
+					options.PeerEventsPool.QueueSize = uint32(queueSize)
+				} else {
+					return nil, fmt.Errorf("invalid value for 'peerEventsPool.queueSize'")
+				}
+			}
+
+			if value, found := submap["maxWorkers"]; found {
+				if maxWorkers, ok := value.(int); ok {
+					if maxWorkers < 1 {
+						return nil, fmt.Errorf("invalid value for 'peerEventsPool.maxWorkers', must be greater than 0")
+					}
+					if maxWorkers > OptionsRouterCommMaxWorkers {
+						return nil, fmt.Errorf("invalid value for 'peerEventsPool.maxWorkers', must be less than or equal to %v", OptionsRouterCommMaxWorkers)
+					}
+					options.PeerEventsPool.MaxWorkers = uint32(maxWorkers)
+				} else {
+					return nil, fmt.Errorf("invalid value for 'peerEventsPool.maxWorkers'")
+				}
+			}
+		} else {
+			logrus.Errorf("invalid 'peerEventsPool' stanza")
+		}
+	}
+
+	if value, found := src["hostMetrics"]; found {
+		if submap, ok := value.(map[interface{}]interface{}); ok {
+			if v, found := submap["enabled"]; found {
+				if enabled, ok := v.(bool); ok {
+					options.HostMetrics.Enabled = enabled
+				} else {
+					return nil, errors.New("invalid value for 'hostMetrics.enabled', must be a boolean")
+				}
+			}
+		} else {
+			logrus.Errorf("invalid 'hostMetrics' stanza")
 		}
 	}
 
