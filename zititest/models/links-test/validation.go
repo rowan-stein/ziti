@@ -252,6 +252,11 @@ func validateLinksForCtrlWithChan(run model.Run, c *model.Component, deadline ti
 	errC <- validateLinksForCtrl(run, c, deadline)
 }
 
+// expectedLinkCount is the number of links in a fully-converged mesh: exactly
+// one link per unordered router pair (links are single-dialer), C(400,2) =
+// 400*399/2.
+const expectedLinkCount = 79800
+
 func validateLinksForCtrl(run model.Run, c *model.Component, deadline time.Time) error {
 	clients, err := chaos.EnsureLoggedIntoCtrl(run, c, time.Minute)
 	if err != nil {
@@ -274,7 +279,7 @@ func validateLinksForCtrl(run model.Run, c *model.Component, deadline time.Time)
 			}
 			continue
 		}
-		if linkCount == 79800 {
+		if linkCount == expectedLinkCount {
 			allLinksPresent = true
 		} else {
 			time.Sleep(5 * time.Second)
@@ -290,7 +295,7 @@ func validateLinksForCtrl(run model.Run, c *model.Component, deadline time.Time)
 	} else {
 		linkCount, _ := getLinkCount(clients)
 		logLinkDiagnostics(logger, clients, linkCount)
-		return fmt.Errorf("fail to reach expected link count of 79800 on controller %v (got %v)", c.Id, linkCount)
+		return fmt.Errorf("fail to reach expected link count of %d on controller %v (got %v)", expectedLinkCount, c.Id, linkCount)
 	}
 
 	for {
@@ -406,7 +411,7 @@ func validateRouterLinks(id string, clients *zitirest.Clients) (int, error) {
 }
 
 func logLinkDiagnostics(logger *logrus.Entry, clients *zitirest.Clients, linkCount int64) {
-	logger.Infof("link count mismatch: expected 79800, got %v, fetching diagnostics", linkCount)
+	logger.Infof("link count mismatch: expected %d, got %v, fetching diagnostics", expectedLinkCount, linkCount)
 
 	ctx, cancelF := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelF()
@@ -421,68 +426,66 @@ func logLinkDiagnostics(logger *logrus.Entry, clients *zitirest.Clients, linkCou
 		return
 	}
 
-	// Build a set of directed src->dst pairs from existing links, and track per-router link counts
-	type directedPair struct {
-		src, dst string
-	}
-
-	existingLinks := map[directedPair][]*rest_model.LinkDetail{}
-	routerLinkCount := map[string]int{}
+	// Links are single-dialer: each unordered router pair should have exactly one
+	// link, in whichever direction the dialer chose. Normalize each link to an
+	// unordered pair and look for pairs with the wrong number of links. A directed
+	// view (expecting src->dst for every ordered pair) is wrong here — it flags
+	// every normal one-directional link as "missing" and every router as off-count.
+	type pairKey struct{ a, b string } // a <= b
+	linksByPair := map[pairKey][]*rest_model.LinkDetail{}
 	routerIds := map[string]struct{}{}
 
 	for _, l := range result.Payload.Data {
 		src := l.SourceRouter.ID
 		dst := l.DestRouter.ID
-		key := directedPair{src: src, dst: dst}
-		existingLinks[key] = append(existingLinks[key], l)
-		routerLinkCount[src]++
 		routerIds[src] = struct{}{}
 		routerIds[dst] = struct{}{}
+		k := pairKey{a: src, b: dst}
+		if k.a > k.b {
+			k.a, k.b = k.b, k.a
+		}
+		linksByPair[k] = append(linksByPair[k], l)
 	}
 
-	// Log duplicate links (same src->dst pair with multiple links)
-	for pair, links := range existingLinks {
+	// Duplicate pairs: more than one link for the same unordered pair. This is the
+	// real anomaly when the count is over expected (e.g., both directions present
+	// because dedup didn't converge).
+	dupPairs := 0
+	for k, links := range linksByPair {
 		if len(links) > 1 {
-			logger.Infof("DUPLICATE: %v -> %v has %d links:", pair.src, pair.dst, len(links))
+			dupPairs++
+			logger.Infof("DUPLICATE pair %v <-> %v has %d links:", k.a, k.b, len(links))
 			for _, l := range links {
-				logger.Infof("  link %v: state=%v iteration=%v", *l.ID, *l.State, *l.Iteration)
+				logger.Infof("  link %v: %v -> %v state=%v iteration=%v",
+					*l.ID, l.SourceRouter.ID, l.DestRouter.ID, *l.State, *l.Iteration)
 			}
 		}
 	}
 
-	// Find routers with fewer links than expected (should be numRouters-1 links sourced from each)
-	expectedPerRouter := len(routerIds) - 1
-	var routersWithMissing []string
+	// Missing pairs: unordered router pairs with no link in either direction. This
+	// is the real anomaly when the count is under expected.
+	ids := make([]string, 0, len(routerIds))
 	for id := range routerIds {
-		count := routerLinkCount[id]
-		if count != expectedPerRouter {
-			routersWithMissing = append(routersWithMissing, id)
-			logger.Infof("router %v has %d source links (expected %d)", id, count, expectedPerRouter)
-		}
+		ids = append(ids, id)
 	}
-
-	sort.Strings(routersWithMissing)
-
-	// For routers with missing links, find which dest routers are missing
-	for _, srcId := range routersWithMissing {
-		for dstId := range routerIds {
-			if srcId == dstId {
-				continue
-			}
-			key := directedPair{src: srcId, dst: dstId}
-			if _, ok := existingLinks[key]; !ok {
-				// check if the reverse link exists
-				reverseKey := directedPair{src: dstId, dst: srcId}
-				reverseLinks := existingLinks[reverseKey]
-				reverseInfo := "no"
-				if len(reverseLinks) > 0 {
-					reverseInfo = fmt.Sprintf("yes (id=%v, iteration=%v)", *reverseLinks[0].ID, *reverseLinks[0].Iteration)
+	sort.Strings(ids)
+	missingPairs := 0
+	const missingLogCap = 50
+	for i := 0; i < len(ids); i++ {
+		for j := i + 1; j < len(ids); j++ {
+			k := pairKey{a: ids[i], b: ids[j]}
+			if _, ok := linksByPair[k]; !ok {
+				missingPairs++
+				if missingPairs <= missingLogCap {
+					logger.Infof("MISSING pair: %v <-> %v (no link in either direction)", ids[i], ids[j])
 				}
-				logger.Infof("MISSING link: %v -> %v (reverse exists: %v)", srcId, dstId, reverseInfo)
 			}
 		}
 	}
+	if missingPairs > missingLogCap {
+		logger.Infof("... and %d more missing pairs (log output capped at %d)", missingPairs-missingLogCap, missingLogCap)
+	}
 
-	logger.Infof("total links: %v, routers: %v, directed pairs: %v, routers with wrong count: %v",
-		len(result.Payload.Data), len(routerIds), len(existingLinks), len(routersWithMissing))
+	logger.Infof("total links: %v, routers: %v, unique pairs: %v, duplicate pairs: %v, missing pairs: %v",
+		len(result.Payload.Data), len(routerIds), len(linksByPair), dupPairs, missingPairs)
 }
