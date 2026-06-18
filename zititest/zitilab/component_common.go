@@ -48,7 +48,10 @@ func startZitiComponent(c *model.Component, zitiType string, version string, con
 		useSudo = "sudo"
 	}
 
-	serviceCmd := fmt.Sprintf("nohup %s %s %s run %s --cli-agent-alias %s --log-formatter json %s > %s 2>&1 &",
+	// Append (>>) rather than truncate (>) so a component's log survives restarts.
+	// Chaos restarts components frequently; truncating on each start discarded the
+	// pre-restart history that's often exactly what's needed to debug a failure.
+	serviceCmd := fmt.Sprintf("nohup %s %s %s run %s --cli-agent-alias %s --log-formatter json %s >> %s 2>&1 &",
 		useSudo, binaryPath, zitiType, extraArgs, c.Id, configPath, logsPath)
 
 	if quiet, _ := c.GetBoolVariable("quiet_startup"); !quiet {
