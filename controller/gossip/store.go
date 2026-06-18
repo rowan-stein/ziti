@@ -333,10 +333,22 @@ func (sm *stateMap) registerMetrics(reg metrics.Registry) {
 		antiEntropyOwnersMatched: reg.Meter(prefix + ".anti_entropy.owners_matched"),
 		antiEntropyOwnersDiffed:  reg.Meter(prefix + ".anti_entropy.owners_diffed"),
 	}
-	reg.FuncGauge(prefix+".owners", func() int64 {
+	// funcGauge registers a functional gauge, disposing any existing gauge of the
+	// same name first. HA controllers call InitGossipStore (and thus Register ->
+	// registerMetrics) twice: once for the noop store in NewNetwork, then again
+	// for the real raft-backed store. FuncGauge is get-or-create and keeps the
+	// FIRST closure, which would leave these gauges bound to the dead noop store
+	// (reading 0 forever). Disposing first makes the latest (active) store win.
+	funcGauge := func(name string, f func() int64) {
+		if existing := reg.GetGauge(name); existing != nil {
+			existing.Dispose()
+		}
+		reg.FuncGauge(name, f)
+	}
+	funcGauge(prefix+".owners", func() int64 {
 		return int64(sm.owners.Count())
 	})
-	reg.FuncGauge(prefix+".entries.live", func() int64 {
+	funcGauge(prefix+".entries.live", func() int64 {
 		var live int64
 		sm.owners.IterCb(func(_ string, od *ownerData) {
 			od.mu.RLock()
@@ -345,7 +357,7 @@ func (sm *stateMap) registerMetrics(reg metrics.Registry) {
 		})
 		return live
 	})
-	reg.FuncGauge(prefix+".entries.tombstones", func() int64 {
+	funcGauge(prefix+".entries.tombstones", func() int64 {
 		var tombstones int64
 		sm.owners.IterCb(func(_ string, od *ownerData) {
 			od.mu.RLock()
@@ -354,7 +366,7 @@ func (sm *stateMap) registerMetrics(reg metrics.Registry) {
 		})
 		return tombstones
 	})
-	reg.FuncGauge(prefix+".owners.drained", func() int64 {
+	funcGauge(prefix+".owners.drained", func() int64 {
 		var drained int64
 		sm.owners.IterCb(func(_ string, od *ownerData) {
 			od.mu.RLock()
