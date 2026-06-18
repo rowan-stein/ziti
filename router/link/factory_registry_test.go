@@ -150,6 +150,22 @@ func Test_FactoryRegistry_Apply_BuildsListenersAndDialers(t *testing.T) {
 	req.Equal("tls:0.0.0.0:6262", f.createdListeners[0].bind)
 }
 
+func Test_FactoryRegistry_CloseUnresponsiveTimeout(t *testing.T) {
+	req := require.New(t)
+	r, _ := newTestRegistry(t)
+
+	// before any apply, falls back to the default
+	req.Equal(defaultCloseUnresponsiveTimeout, r.CloseUnresponsiveTimeout())
+
+	// an applied config with the field takes effect (for established links too)
+	req.NoError(r.Apply(1, `{"heartbeats":{"closeUnresponsiveTimeout":"45s"}}`))
+	req.Equal(45*time.Second, r.CloseUnresponsiveTimeout())
+
+	// a later apply without heartbeats keeps the previously-applied value
+	req.NoError(r.Apply(1, `{"listeners":[{"bind":"tls:0.0.0.0:6262"}]}`))
+	req.Equal(45*time.Second, r.CloseUnresponsiveTimeout())
+}
+
 func Test_FactoryRegistry_Apply_MapsDialerBindInterfaceToTransportBind(t *testing.T) {
 	req := require.New(t)
 	r, f := newTestRegistry(t)

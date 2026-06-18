@@ -20,12 +20,20 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/michaelquigley/pfxlog"
 	"github.com/openziti/identity"
 	"github.com/openziti/transport/v2"
 	"github.com/openziti/ziti/v2/router/xlink"
 )
+
+// defaultCloseUnresponsiveTimeout is the fallback used when no link config has
+// supplied heartbeats.closeUnresponsiveTimeout. It matches the router env
+// default (DefaultLinkUnresponsiveTimeout) so behavior is unchanged when the
+// field is absent.
+const defaultCloseUnresponsiveTimeout = time.Minute
 
 // FactoryRegistry owns the link subsystem's configurable surface: the set of
 // xlink.Factory implementations registered for each binding name, the
@@ -53,7 +61,25 @@ type FactoryRegistry struct {
 	listeners []xlink.Listener
 	dialers   []xlink.Dialer
 
+	// closeUnresponsiveTimeoutNanos holds the effective
+	// heartbeats.closeUnresponsiveTimeout from the applied config, read by
+	// each link's heartbeat callback. Updated on Apply; 0 means "use the
+	// default". Stored as nanos so it can be read atomically off the
+	// per-link heartbeat hot path.
+	closeUnresponsiveTimeoutNanos atomic.Int64
+
 	changeHandler ConfigurationChangeHandler
+}
+
+// CloseUnresponsiveTimeout returns the effective link heartbeat
+// close-unresponsive timeout. Lock-free so the per-link heartbeat callback can
+// read it on every check. Falls back to defaultCloseUnresponsiveTimeout until a
+// config with the field has been applied.
+func (self *FactoryRegistry) CloseUnresponsiveTimeout() time.Duration {
+	if v := self.closeUnresponsiveTimeoutNanos.Load(); v > 0 {
+		return time.Duration(v)
+	}
+	return defaultCloseUnresponsiveTimeout
 }
 
 // ConfigurationChange describes which parts of the link configuration
@@ -159,6 +185,20 @@ func (self *FactoryRegistry) Apply(version int, data string) error {
 	self.config = cfg
 	handler := self.changeHandler
 	self.mu.Unlock()
+
+	// Apply the heartbeat close-unresponsive timeout so it takes effect on
+	// established links (the callbacks read it live), not just new ones. The
+	// schema validates the duration format; if it somehow doesn't parse, keep
+	// the current value rather than reverting to the default.
+	if cfg.Heartbeats != nil && cfg.Heartbeats.CloseUnresponsiveTimeout != "" {
+		if d, err := time.ParseDuration(cfg.Heartbeats.CloseUnresponsiveTimeout); err == nil {
+			self.closeUnresponsiveTimeoutNanos.Store(int64(d))
+		} else {
+			pfxlog.Logger().WithError(err).
+				WithField("value", cfg.Heartbeats.CloseUnresponsiveTimeout).
+				Error("invalid heartbeats.closeUnresponsiveTimeout; keeping previous value")
+		}
+	}
 
 	closeListeners(oldListeners)
 	setDefaultDialerBinding(newListeners, newDialers)
