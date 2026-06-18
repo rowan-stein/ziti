@@ -203,6 +203,17 @@ func NewNetwork(config Config, env model.Env) (*Network, error) {
 	fabricMetrics.RegisterHostStats(network.metricsRegistry, fabricMetrics.HostStatsConfig{
 		Enabled: config.GetOptions().HostMetrics.Enabled,
 	})
+
+	// ctrl.is_leader is 1 on the raft leader, 0 otherwise (always 1 in non-HA).
+	// Lets the metrics timeseries correlate per-controller load with leadership,
+	// which matters under chaos/partitions that shuffle leadership. The closure
+	// reads IsLeader() dynamically, so it tracks leadership set later by HA init.
+	network.metricsRegistry.FuncGauge("ctrl.is_leader", func() int64 {
+		if network.IsLeader() {
+			return 1
+		}
+		return 0
+	})
 	network.AddRouterPresenceHandler(network.RouterMessaging)
 	go network.RouterMessaging.run()
 
