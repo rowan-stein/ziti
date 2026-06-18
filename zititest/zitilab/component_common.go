@@ -93,7 +93,12 @@ func startZitiComponent(c *model.Component, zitiType string, version string, con
 	case LogStrategyTruncate:
 		logRedirect = fmt.Sprintf("> %s 2>&1", logsPath)
 	case LogStrategyRotate:
-		logRedirect = fmt.Sprintf("2>&1 | %s ops log-pipe %s --max-size-mb %d --max-backups %d",
+		// Pipe the run process's output into log-pipe for rotation. log-pipe's
+		// OWN stdout/stderr must go to /dev/null (and it must be nohup'd) so it
+		// doesn't hold the start command's ssh channel open (which made the
+		// backgrounded start never return) or die on SIGHUP when the channel
+		// closes.
+		logRedirect = fmt.Sprintf("2>&1 | nohup %s ops log-pipe %s --max-size-mb %d --max-backups %d >/dev/null 2>&1",
 			binaryPath, logsPath, logRotateMaxSizeMb, logRotateMaxBackups)
 	default: // append
 		logRedirect = fmt.Sprintf(">> %s 2>&1", logsPath)
