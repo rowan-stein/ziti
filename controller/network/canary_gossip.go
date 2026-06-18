@@ -20,12 +20,17 @@ import (
 	"bytes"
 	"sync"
 
-	"github.com/michaelquigley/pfxlog"
+	"github.com/openziti/ziti/v2/common/logging"
 	"github.com/openziti/ziti/v2/common/pb/gossip_pb"
 	"github.com/openziti/ziti/v2/controller/gossip"
 	"github.com/openziti/ziti/v2/controller/idgen"
 	"google.golang.org/protobuf/proto"
 )
+
+// canaryLog is the logger for controller-side canary gossip (router epoch /
+// staleness tracking for link gossip). Its channel name is
+// "controller.link.canary".
+var canaryLog = logging.For("controller.link.canary")
 
 const CanaryGossipStoreType = "canaries"
 
@@ -40,9 +45,9 @@ func (network *Network) InitCanaryGossip() *gossip.StateType[*CanaryValue] {
 	listener := &canaryGossipListener{network: network}
 
 	canaryType := gossip.Register[*CanaryValue](network.GossipStore, gossip.StateTypeConfig[*CanaryValue]{
-		Name: CanaryGossipStoreType,
-		Encode: encodeCanaryValue,
-		Decode: decodeCanaryValue,
+		Name:        CanaryGossipStoreType,
+		Encode:      encodeCanaryValue,
+		Decode:      decodeCanaryValue,
 		Tombstones:  false,
 		AntiEntropy: false,
 		Listener:    listener,
@@ -80,11 +85,10 @@ func (l *canaryGossipListener) EntryChanged(key string, value *CanaryValue, _ ui
 		if len(prevVal.Epoch) > 0 && bytes.Compare(value.Epoch, prevVal.Epoch) > 0 {
 			// New epoch is newer — the router restarted. Clean up old-epoch
 			// link entries for this router.
-			log := pfxlog.Logger().
-				WithField("routerId", key).
-				WithField("oldEpoch", idgen.FormatEpoch(prevVal.Epoch)).
-				WithField("newEpoch", idgen.FormatEpoch(value.Epoch))
-			log.Info("router epoch changed, cleaning up old link gossip entries")
+			canaryLog.Info("router epoch changed, cleaning up old link gossip entries",
+				"routerId", key,
+				"oldEpoch", idgen.FormatEpoch(prevVal.Epoch),
+				"newEpoch", idgen.FormatEpoch(value.Epoch))
 
 			if l.network.LinkGossipType != nil {
 				l.network.LinkGossipType.DeleteByOwnerBefore(key, value.Epoch)
@@ -110,11 +114,10 @@ func (l *canaryGossipListener) checkEpoch(routerId string, epoch []byte) {
 	if loaded {
 		prevVal := prev.(*CanaryValue)
 		if len(prevVal.Epoch) > 0 && bytes.Compare(epoch, prevVal.Epoch) > 0 {
-			pfxlog.Logger().
-				WithField("routerId", routerId).
-				WithField("oldEpoch", idgen.FormatEpoch(prevVal.Epoch)).
-				WithField("newEpoch", idgen.FormatEpoch(epoch)).
-				Info("router epoch changed, cleaning up old link gossip entries")
+			canaryLog.Info("router epoch changed, cleaning up old link gossip entries",
+				"routerId", routerId,
+				"oldEpoch", idgen.FormatEpoch(prevVal.Epoch),
+				"newEpoch", idgen.FormatEpoch(epoch))
 
 			if l.network.LinkGossipType != nil {
 				l.network.LinkGossipType.DeleteByOwnerBefore(routerId, epoch)

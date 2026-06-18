@@ -21,15 +21,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/michaelquigley/pfxlog"
-	"github.com/openziti/ziti/v2/controller/storage/boltz"
-	"github.com/openziti/ziti/v2/controller/storage/objectz"
 	"github.com/openziti/ziti/v2/common/datastructures"
+	"github.com/openziti/ziti/v2/common/logging"
 	"github.com/openziti/ziti/v2/common/pb/ctrl_pb"
 	"github.com/openziti/ziti/v2/controller/config"
 	"github.com/openziti/ziti/v2/controller/models"
+	"github.com/openziti/ziti/v2/controller/storage/boltz"
+	"github.com/openziti/ziti/v2/controller/storage/objectz"
 	"github.com/orcaman/concurrent-map/v2"
 )
+
+// linkLog is the logger for the controller's link manager. Its channel name is
+// "controller.link".
+var linkLog = logging.For("controller.link")
 
 type LinkManager struct {
 	linkTable      *linkTable
@@ -158,14 +162,17 @@ func (self *LinkManager) RouterReportedLink(reportedLink *ctrl_pb.RouterLinks_Ro
 
 	// remove the older link before adding the new one
 	if link != nil {
-		log := pfxlog.Logger().
-			WithField("routerId", src.Id).
-			WithField("linkId", reportedLink.Id).
-			WithField("destRouterId", reportedLink.DestRouterId).
-			WithField("iteration", reportedLink.Iteration)
+		log := linkLog.With(
+			"routerId", src.Id,
+			"linkId", reportedLink.Id,
+			"destRouterId", reportedLink.DestRouterId,
+			"iteration", reportedLink.Iteration)
 
+		oldIteration := link.Iteration
 		self.Remove(link)
-		log.Infof("replaced link with newer iteration %v => %v", link.Iteration, reportedLink.Iteration)
+		log.Info("replaced link with newer iteration",
+			"oldIteration", oldIteration,
+			"newIteration", reportedLink.Iteration)
 	}
 
 	link = newLink(reportedLink.Id, reportedLink.LinkProtocol, reportedLink.DialAddress, self.initialLatency)
@@ -318,11 +325,10 @@ func (lt *linkTable) remove(link *Link) bool {
 			// arrived between the caller's Get and this RemoveCb. But it can
 			// also leave a phantom link in the table when the caller expected
 			// removal. Log so the next phantom-link incident has a trail.
-			pfxlog.Logger().
-				WithField("linkId", link.Id).
-				WithField("requestedIteration", link.Iteration).
-				WithField("currentIteration", v.Iteration).
-				Info("linkTable.remove: iteration mismatch, link not removed")
+			linkLog.Info("linkTable.remove: iteration mismatch, link not removed",
+				"linkId", link.Id,
+				"requestedIteration", link.Iteration,
+				"currentIteration", v.Iteration)
 		}
 		return match
 	})

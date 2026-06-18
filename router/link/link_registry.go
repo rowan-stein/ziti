@@ -25,7 +25,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/michaelquigley/pfxlog"
 	"github.com/openziti/channel/v4"
 	"github.com/openziti/channel/v4/protobufs"
 	"github.com/openziti/foundation/v2/debugz"
@@ -34,11 +33,17 @@ import (
 	"github.com/openziti/metrics"
 	"github.com/openziti/ziti/v2/common/capabilities"
 	"github.com/openziti/ziti/v2/common/inspect"
+	"github.com/openziti/ziti/v2/common/logging"
 	"github.com/openziti/ziti/v2/common/pb/ctrl_pb"
 	"github.com/openziti/ziti/v2/router/env"
 	"github.com/openziti/ziti/v2/router/xlink"
-	"github.com/sirupsen/logrus"
 )
+
+// linkLog is the logger for the router link registry subsystem (registry,
+// link state machine, and link event handlers). Its channel name is
+// "router.link"; operators can adjust verbosity with
+// `ziti agent set-channel-log-level router.link <level>`.
+var linkLog = logging.For("router.link")
 
 type Env interface {
 	GetRouterId() *identity.TokenId
@@ -215,11 +220,11 @@ func (self *linkRegistryImpl) DialSucceeded(link xlink.Xlink) (xlink.Xlink, bool
 // Returns any events that should be queued after the lock is released; the
 // caller is responsible for invoking queueEvent on each one.
 func (self *linkRegistryImpl) applyLinkLocked(link xlink.Xlink) (xlink.Xlink, bool, []event) {
-	log := logrus.WithField("dest", link.DestinationId()).
-		WithField("linkProtocol", link.LinkProtocol()).
-		WithField("newLinkId", link.Id()).
-		WithField("newLinkIteration", link.Iteration()).
-		WithField("dialed", link.IsDialed())
+	log := linkLog.With("dest", link.DestinationId(),
+		"linkProtocol", link.LinkProtocol(),
+		"newLinkId", link.Id(),
+		"newLinkIteration", link.Iteration(),
+		"dialed", link.IsDialed())
 
 	if link.IsClosed() {
 		log.Info("link being registered, but is already closed, skipping registration")
@@ -229,8 +234,8 @@ func (self *linkRegistryImpl) applyLinkLocked(link xlink.Xlink) (xlink.Xlink, bo
 	var pending []event
 
 	if existing, _ := self.GetLink(link.Key()); existing != nil {
-		log = log.WithField("currentLinkId", existing.Id()).
-			WithField("currentLinkIteration", existing.Iteration())
+		log = log.With("currentLinkId", existing.Id(),
+			"currentLinkIteration", existing.Iteration())
 
 		if existing == link {
 			log.Warn("link was re-applied, should not happen, not making any changes")
@@ -248,14 +253,14 @@ func (self *linkRegistryImpl) applyLinkLocked(link xlink.Xlink) (xlink.Xlink, bo
 				// if we dialed the link, close it right away
 				go func() {
 					if err := link.Close(); err != nil {
-						log.WithError(err).Error("error closing duplicate link")
+						log.Error("error closing duplicate link", "error", err)
 					}
 				}()
 			} else {
 				// give the other side a chance to close the link first and report it as a duplicate
 				time.AfterFunc(30*time.Second, func() {
 					if err := link.Close(); err != nil {
-						log.WithError(err).Error("error closing duplicate link")
+						log.Error("error closing duplicate link", "error", err)
 					}
 				})
 			}
@@ -320,14 +325,13 @@ func (self *linkRegistryImpl) LinkClosed(link xlink.Xlink) {
 }
 
 func (self *linkRegistryImpl) Shutdown() {
-	log := pfxlog.Logger()
 	linkCount := 0
 	for link := range self.Iter() {
-		log.WithField("linkId", link.Id()).Info("closing link")
+		linkLog.Info("closing link", "linkId", link.Id())
 		_ = link.Close()
 		linkCount++
 	}
-	log.WithField("linkCount", linkCount).Info("shutdown links in link registry")
+	linkLog.Info("shutdown links in link registry", "linkCount", linkCount)
 }
 
 func (self *linkRegistryImpl) SendRouterLinkMessage(link xlink.Xlink, channels ...channel.Channel) {
@@ -344,10 +348,10 @@ func (self *linkRegistryImpl) SendRouterLinkMessage(link xlink.Xlink, channels .
 		},
 	}
 
-	log := pfxlog.Logger().
-		WithField("linkId", link.Id()).
-		WithField("dest", link.DestinationId()).
-		WithField("linkProtocol", link.LinkProtocol())
+	log := linkLog.With(
+		"linkId", link.Id(),
+		"dest", link.DestinationId(),
+		"linkProtocol", link.LinkProtocol())
 
 	if len(channels) == 0 {
 		log.Info("no controllers available to notify of link")
@@ -356,9 +360,9 @@ func (self *linkRegistryImpl) SendRouterLinkMessage(link xlink.Xlink, channels .
 	for _, ch := range channels {
 		if link.IsDialed() {
 			if err := protobufs.MarshalTyped(linkMsg).Send(ch); err != nil {
-				log.WithError(err).Error("error sending router link message")
+				log.Error("error sending router link message", "error", err)
 			}
-			log.WithField("ctrlId", ch.Id()).Info("notified controller of new link")
+			log.Info("notified controller of new link", "ctrlId", ch.Id())
 		}
 	}
 }
@@ -399,15 +403,15 @@ func (self *linkRegistryImpl) NotifyOfReconnect(ch channel.Channel) {
 	// sending us a digest. We respond with our current state + tombstones for
 	// dead links. No need to proactively send FullRefresh.
 	if self.ctrls.AllControllersHaveCapability(capabilities.ControllerLinkGossip) {
-		pfxlog.Logger().WithField("ctrlId", ch.Id()).
-			Info("gossip-capable controller reconnected, skipping FullRefresh (anti-entropy will reconcile)")
+		linkLog.Info("gossip-capable controller reconnected, skipping FullRefresh (anti-entropy will reconcile)",
+			"ctrlId", ch.Id())
 		return
 	}
 
 	self.Lock()
 	defer self.Unlock()
 
-	pfxlog.Logger().WithField("ctrlId", ch.Id()).Info("resending link states after reconnect")
+	linkLog.Info("resending link states after reconnect", "ctrlId", ch.Id())
 
 	var onComplete []func()
 
@@ -436,7 +440,7 @@ func (self *linkRegistryImpl) NotifyOfReconnect(ch channel.Channel) {
 	}
 
 	if err := protobufs.MarshalTyped(routerLinks).Send(ch); err != nil {
-		logrus.WithError(err).Error("failed to send router links on reconnect")
+		linkLog.Error("failed to send router links on reconnect", "error", err)
 	} else {
 		for _, f := range onComplete {
 			f()
@@ -594,20 +598,20 @@ func (self *linkRegistryImpl) syncRequiredLinkStates() {
 			}
 
 			for _, ctrlId := range ctrlIds {
-				log := pfxlog.Logger().WithField("ctrlId", ctrlId).WithField("linkId", link.Id())
+				log := linkLog.With("ctrlId", ctrlId, "linkId", link.Id())
 				ctrlCh := self.ctrls.GetChannel(ctrlId)
 
 				err := self.env.GetRateLimiterPool().QueueOrError(func() {
 					if err := protobufs.MarshalTyped(message).WithTimeout(100 * time.Millisecond).Send(ctrlCh); err != nil {
-						log.WithError(err).Error("error sending router link state message")
+						log.Error("error sending router link state message", "error", err)
 					} else {
-						log.WithField("ctrlId", ctrlCh.Id()).Info("notified controller of updated router link state")
+						log.Info("notified controller of updated router link state", "ctrlId", ctrlCh.Id())
 						multiConnLink.MarkLinkStateSyncedForState(ctrlCh.Id(), stateUuid)
 					}
 				})
 
 				if err != nil {
-					log.WithError(err).Error("failed to queue send of router link state message")
+					log.Error("failed to queue send of router link state message", "error", err)
 				}
 			}
 		}
@@ -633,14 +637,14 @@ func (self *linkRegistryImpl) scheduleNewLink(state *linkState) {
 }
 
 func (self *linkRegistryImpl) evaluateLinkState(state *linkState) {
-	log := pfxlog.Logger().WithField("key", state.linkKey)
+	log := linkLog.With("key", state.linkKey)
 
 	couldDial := state.status != StatusEstablished && state.status != StatusDialing && state.nextDial.Before(time.Now())
 
 	if couldDial && state.dialActive.CompareAndSwap(false, true) {
 		state.updateStatus(StatusDialing)
 		iteration := state.dialAttempts.Add(1)
-		log = log.WithField("linkId", state.linkId).WithField("iteration", iteration)
+		log = log.With("linkId", state.linkId, "iteration", iteration)
 		log.Info("queuing link to dial")
 
 		err := self.env.GetLinkDialerPool().QueueOrError(func() {
@@ -649,7 +653,7 @@ func (self *linkRegistryImpl) evaluateLinkState(state *linkState) {
 			log.Info("dialing link")
 			link, err := state.dialer.Dial(state)
 			if err != nil {
-				log.WithError(err).Error("error dialing link")
+				log.Error("error dialing link", "error", err)
 				self.dialFailed(state, false)
 				return
 			}
@@ -674,7 +678,7 @@ func (self *linkRegistryImpl) evaluateLinkState(state *linkState) {
 		})
 		if err != nil {
 			state.dialActive.Store(false)
-			log.WithError(err).Error("unable to queue link dial, see pool error")
+			log.Error("unable to queue link dial, see pool error", "error", err)
 			state.updateStatus(StatusQueueFailed)
 			state.dialFailed(self, false)
 		}
@@ -734,8 +738,9 @@ func (self *linkRegistryImpl) GetLinkKey(dialerBinding, protocol, dest, listener
 }
 
 func (self *linkRegistryImpl) notifyControllersOfLinks() {
+	notifyLog := linkLog.With("op", "link-notify")
 	if self.notifyInProgress.Load() {
-		pfxlog.Logger().WithField("op", "link-notify").Info("new link notification already in progress, exiting")
+		notifyLog.Info("new link notification already in progress, exiting")
 		return
 	}
 
@@ -750,10 +755,8 @@ func (self *linkRegistryImpl) notifyControllersOfLinks() {
 				if state.status == StatusEstablished {
 					link, _ := self.GetLink(state.linkKey)
 					if link == nil {
-						pfxlog.Logger().
-							WithField("op", "link-notify").
-							WithField("linkId", state.linkId).
-							Info("link not found for link key on established link, marking failed")
+						notifyLog.Info("link not found for link key on established link, marking failed",
+							"linkId", state.linkId)
 						state.updateStatus(StatusDialFailed)
 						state.dialFailed(self, false)
 					} else if link.IsDialed() {
@@ -796,14 +799,14 @@ func (self *linkRegistryImpl) notifyControllersOfLinks() {
 		return
 	}
 
-	pfxlog.Logger().WithField("op", "link-notify").Info("attempting to queue link notifications")
+	notifyLog.Info("attempting to queue link notifications")
 	self.notifyInProgress.Store(true)
 	err := self.env.GetRateLimiterPool().QueueOrError(func() {
-		pfxlog.Logger().WithField("op", "link-notify").Info("link notifications starting")
+		notifyLog.Info("link notifications starting")
 
 		defer func() {
 			self.notifyInProgress.Store(false)
-			pfxlog.Logger().WithField("op", "link-notify").Info("link notifications exiting")
+			notifyLog.Info("link notifications exiting")
 		}()
 
 		if len(links) > 0 {
@@ -816,7 +819,7 @@ func (self *linkRegistryImpl) notifyControllersOfLinks() {
 	})
 
 	if err != nil {
-		pfxlog.Logger().WithField("op", "link-notify").Info("unable to queue link notifications")
+		notifyLog.Info("unable to queue link notifications")
 		self.notifyInProgress.Store(false)
 	}
 }
@@ -833,8 +836,8 @@ func (self *linkRegistryImpl) sendNewLinks(links []stateAndLink) {
 			})
 		}
 		if err := notifier.NotifyLinks(vlinks); err != nil {
-			pfxlog.Logger().WithError(err).WithField("op", "link-notify").
-				Warn("failed to send new links via gossip, will retry")
+			linkLog.Warn("failed to send new links via gossip, will retry",
+				"op", "link-notify", "error", err)
 		} else {
 			self.markNewLinksNotified(links)
 		}
@@ -857,24 +860,24 @@ func (self *linkRegistryImpl) sendNewLinks(links []stateAndLink) {
 
 	allSent := true
 	for ctrlId, ctrl := range self.ctrls.GetAll() {
-		log := pfxlog.Logger().WithField("ctrlId", ctrlId).WithField("op", "link-notify")
+		log := linkLog.With("ctrlId", ctrlId, "op", "link-notify")
 		if ctrl.IsConnected() {
 			msgEnv := protobufs.MarshalTyped(routerLinks).WithTimeout(10 * time.Second)
 			if err := msgEnv.SendAndWaitForWire(ctrl.Channel()); err != nil {
-				log.WithError(err).Error("timeout sending new router links")
+				log.Error("timeout sending new router links", "error", err)
 				allSent = false
 
 				for _, pair := range links {
-					log.WithError(err).
-						WithField("linkId", pair.link.Id()).
-						WithField("iteration", pair.link.Iteration()).
-						Info("failed to notify controller of new link")
+					log.Info("failed to notify controller of new link",
+						"error", err,
+						"linkId", pair.link.Id(),
+						"iteration", pair.link.Iteration())
 				}
 			} else {
 				for _, pair := range links {
-					log.WithField("linkId", pair.link.Id()).
-						WithField("iteration", pair.link.Iteration()).
-						Info("notified controller of new link")
+					log.Info("notified controller of new link",
+						"linkId", pair.link.Id(),
+						"iteration", pair.link.Iteration())
 				}
 			}
 		}
@@ -896,10 +899,10 @@ func (self *linkRegistryImpl) sendLinkFaults(list []stateAndFaults) {
 		for _, fault := range item.faults {
 			if useGossip {
 				if err := notifier.NotifyLinkFault(fault.linkId, fault.iteration); err != nil {
-					pfxlog.Logger().WithError(err).
-						WithField("op", "link-notify").
-						WithField("linkId", fault.linkId).
-						Warn("failed to send link fault via gossip, will retry")
+					linkLog.Warn("failed to send link fault via gossip, will retry",
+						"op", "link-notify",
+						"linkId", fault.linkId,
+						"error", err)
 				} else {
 					sent = append(sent, fault)
 				}
@@ -912,15 +915,15 @@ func (self *linkRegistryImpl) sendLinkFaults(list []stateAndFaults) {
 
 				allSent := true
 				for ctrlId, ctrl := range self.ctrls.GetAll() {
-					log := pfxlog.Logger().WithField("ctrlId", ctrlId).
-						WithField("op", "link-notify").
-						WithField("linkId", fault.linkId).
-						WithField("iteration", fault.iteration)
+					log := linkLog.With("ctrlId", ctrlId,
+						"op", "link-notify",
+						"linkId", fault.linkId,
+						"iteration", fault.iteration)
 
 					if ctrl.IsConnected() {
 						msgEnv := protobufs.MarshalTyped(faultMsg).WithTimeout(10 * time.Second)
 						if err := msgEnv.SendAndWaitForWire(ctrl.Channel()); err != nil {
-							log.WithError(err).Error("timeout sending link fault")
+							log.Error("timeout sending link fault", "error", err)
 							allSent = false
 							log.Info("failed to notify controller of link fault")
 						} else {

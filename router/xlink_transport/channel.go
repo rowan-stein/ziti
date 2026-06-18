@@ -7,10 +7,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/michaelquigley/pfxlog"
 	"github.com/openziti/channel/v4"
+	"github.com/openziti/ziti/v2/common/logging"
 	"github.com/openziti/ziti/v2/router/env"
 )
+
+// channelLog is the logger for link channel underlay lifecycle events. Its
+// channel name is "router.link.channel".
+var channelLog = logging.For("router.link.channel")
 
 const (
 	ChannelTypeAck     string = "link.ack"
@@ -114,11 +118,10 @@ func (self *BaseLinkChannel) GetConnStateIteration() uint32 {
 }
 
 func (self *BaseLinkChannel) HandleUnderlayAccepted(ch channel.MultiChannel, underlay channel.Underlay) {
-	pfxlog.Logger().
-		WithField("id", ch.Label()).
-		WithField("underlays", ch.GetUnderlayCountsByType()).
-		WithField("underlayType", channel.GetUnderlayType(underlay)).
-		Info("underlay added")
+	channelLog.Info("underlay added",
+		"id", ch.Label(),
+		"underlays", ch.GetUnderlayCountsByType(),
+		"underlayType", channel.GetUnderlayType(underlay))
 	self.connIteration.Add(1)
 }
 
@@ -231,12 +234,11 @@ func (self *DialLinkChannel) Start(channel channel.MultiChannel) {
 }
 
 func (self *DialLinkChannel) HandleUnderlayClose(ch channel.MultiChannel, underlay channel.Underlay) {
-	pfxlog.Logger().
-		WithField("id", ch.Label()).
-		WithField("underlays", ch.GetUnderlayCountsByType()).
-		WithField("underlayType", channel.GetUnderlayType(underlay)).
-		WithField("channelClosed", ch.IsClosed()).
-		Info("underlay closed")
+	channelLog.Info("underlay closed",
+		"id", ch.Label(),
+		"underlays", ch.GetUnderlayCountsByType(),
+		"underlayType", channel.GetUnderlayType(underlay),
+		"channelClosed", ch.IsClosed())
 
 	self.connIteration.Add(1)
 	self.changeCallback(self)
@@ -289,11 +291,10 @@ func (self *ListenerLinkChannel) Start(channel channel.MultiChannel) {
 }
 
 func (self *ListenerLinkChannel) HandleUnderlayClose(ch channel.MultiChannel, underlay channel.Underlay) {
-	pfxlog.Logger().
-		WithField("id", ch.Label()).
-		WithField("underlays", ch.GetUnderlayCountsByType()).
-		WithField("underlayType", channel.GetUnderlayType(underlay)).
-		Info("underlay closed")
+	channelLog.Info("underlay closed",
+		"id", ch.Label(),
+		"underlays", ch.GetUnderlayCountsByType(),
+		"underlayType", channel.GetUnderlayType(underlay))
 	self.constraints.CheckStateValid(ch, true)
 }
 

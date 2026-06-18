@@ -17,13 +17,17 @@
 package handler_ctrl
 
 import (
-	"github.com/michaelquigley/pfxlog"
 	"github.com/openziti/channel/v4"
+	"github.com/openziti/ziti/v2/common/logging"
 	"github.com/openziti/ziti/v2/common/pb/ctrl_pb"
 	"github.com/openziti/ziti/v2/controller/model"
 	"github.com/openziti/ziti/v2/controller/network"
 	"google.golang.org/protobuf/proto"
 )
+
+// routerLinkLog is the logger for the RouterLinks ctrl message handler. Its
+// channel name is "controller.link".
+var routerLinkLog = logging.For("controller.link")
 
 type routerLinkHandler struct {
 	r       *model.Router
@@ -43,11 +47,11 @@ func (h *routerLinkHandler) HandleReceive(msg *channel.Message, ch channel.Chann
 		return
 	}
 
-	log := pfxlog.ContextLogger(ch.Label())
+	log := routerLinkLog.With("ch", ch.Label())
 
 	link := &ctrl_pb.RouterLinks{}
 	if err := proto.Unmarshal(msg.Body, link); err != nil {
-		log.WithError(err).Error("failed to unmarshal link message")
+		log.Error("failed to unmarshal link message", "error", err)
 		return
 	}
 

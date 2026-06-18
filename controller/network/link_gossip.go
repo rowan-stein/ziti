@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/michaelquigley/pfxlog"
+	"github.com/openziti/ziti/v2/common/logging"
 	"github.com/openziti/ziti/v2/common/pb/ctrl_pb"
 	"github.com/openziti/ziti/v2/controller/event"
 	"github.com/openziti/ziti/v2/controller/gossip"
@@ -30,6 +30,10 @@ import (
 	"github.com/openziti/ziti/v2/controller/model"
 	"google.golang.org/protobuf/proto"
 )
+
+// linkGossipLog is the logger for controller-side link gossip propagation. Its
+// channel name is "controller.link.gossip".
+var linkGossipLog = logging.For("controller.link.gossip")
 
 const LinkGossipStoreType = "links"
 
@@ -83,8 +87,7 @@ func (network *Network) InitLinkGossip() *gossip.StateType[*ctrl_pb.RouterLinks_
 func (network *Network) NotifyLinkViaGossip(srcRouter *model.Router, reportedLink *ctrl_pb.RouterLinks_RouterLink) {
 	key := LinkGossipKey(reportedLink.Id, reportedLink.Iteration)
 	if err := network.LinkGossipType.Set(key, srcRouter.Id, reportedLink); err != nil {
-		pfxlog.Logger().WithError(err).WithField("linkId", reportedLink.Id).
-			Error("failed to set link in gossip store")
+		linkGossipLog.Error("failed to set link in gossip store", "error", err, "linkId", reportedLink.Id)
 	}
 }
 
@@ -111,9 +114,9 @@ func (network *Network) ReconcileGossipLinksForRouter(router *model.Router) {
 		}
 	})
 	if reconciled > 0 {
-		pfxlog.Logger().WithField("routerId", router.Id).
-			WithField("count", reconciled).
-			Info("reconciled missing links from gossip store on router connect")
+		linkGossipLog.Info("reconciled missing links from gossip store on router connect",
+			"routerId", router.Id,
+			"count", reconciled)
 	}
 }
 
@@ -132,12 +135,12 @@ type linkGossipListener struct {
 func (l *linkGossipListener) EntryChanged(key string, value *ctrl_pb.RouterLinks_RouterLink, _ uint64, owner string, created bool, _ gossip.ChangeOrigin) {
 	linkId, _ := ParseLinkGossipKey(key)
 
-	log := pfxlog.Logger().
-		WithField("linkId", linkId).
-		WithField("gossipKey", key).
-		WithField("srcRouterId", owner).
-		WithField("destRouterId", value.DestRouterId).
-		WithField("iteration", value.Iteration)
+	log := linkGossipLog.With(
+		"linkId", linkId,
+		"gossipKey", key,
+		"srcRouterId", owner,
+		"destRouterId", value.DestRouterId,
+		"iteration", value.Iteration)
 
 	src := l.network.Router.GetConnected(owner)
 	if src == nil {
@@ -231,10 +234,10 @@ func (network *Network) inspectGossipStore() *GossipStoreInspectResult {
 func (l *linkGossipListener) EntryRemoved(key string, owner string, _ gossip.ChangeOrigin) {
 	linkId, iteration := ParseLinkGossipKey(key)
 
-	log := pfxlog.Logger().
-		WithField("linkId", linkId).
-		WithField("gossipKey", key).
-		WithField("srcRouterId", owner)
+	log := linkGossipLog.With(
+		"linkId", linkId,
+		"gossipKey", key,
+		"srcRouterId", owner)
 
 	link, found := l.network.Link.Get(linkId)
 	if !found {
@@ -246,9 +249,9 @@ func (l *linkGossipListener) EntryRemoved(key string, owner string, _ gossip.Cha
 	// iteration means the link has moved on and died; any older iteration
 	// still in the link manager is certainly stale.
 	if link.Iteration > iteration {
-		log.WithField("linkIteration", link.Iteration).
-			WithField("tombstoneIteration", iteration).
-			Debug("gossip: ignoring tombstone for older iteration")
+		log.Debug("gossip: ignoring tombstone for older iteration",
+			"linkIteration", link.Iteration,
+			"tombstoneIteration", iteration)
 		return
 	}
 
@@ -257,9 +260,9 @@ func (l *linkGossipListener) EntryRemoved(key string, owner string, _ gossip.Cha
 	link.SetState(model.Failed)
 	l.network.NotifyLinkEvent(link, event.LinkFault)
 
-	log.WithField("linkIteration", link.Iteration).
-		WithField("tombstoneIteration", iteration).
-		Info("gossip: removing faulted link")
+	log.Info("gossip: removing faulted link",
+		"linkIteration", link.Iteration,
+		"tombstoneIteration", iteration)
 	l.network.Link.Remove(link)
 
 	if wasUsable {

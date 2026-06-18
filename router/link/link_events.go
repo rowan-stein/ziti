@@ -21,7 +21,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/michaelquigley/pfxlog"
 	"github.com/openziti/foundation/v2/stringz"
 	"github.com/openziti/ziti/v2/common/capabilities"
 	"github.com/openziti/ziti/v2/common/inspect"
@@ -51,11 +50,10 @@ func (self *removeLinkDest) Handle(registry *linkRegistryImpl) {
 			state.updateStatus(StatusDestRemoved)
 			if link, _ := registry.GetLink(state.linkId); link != nil {
 				if err := link.Close(); err != nil {
-					pfxlog.Logger().
-						WithField("linkKey", state.linkKey).
-						WithField("linkId", link.Id()).
-						WithError(err).
-						Error("error closing link")
+					linkLog.Error("error closing link",
+						"linkKey", state.linkKey,
+						"linkId", link.Id(),
+						"error", err)
 				}
 			}
 		}
@@ -112,9 +110,9 @@ func (self *linkDestUpdate) ApplyListenerChanges(registry *linkRegistryImpl, des
 
 				delete(currentLinkKeys, linkKey)
 
-				log := pfxlog.Logger().WithField("routerId", self.id).
-					WithField("address", listener.Address).
-					WithField("linkKey", linkKey)
+				log := linkLog.With("routerId", self.id,
+					"address", listener.Address,
+					"linkKey", linkKey)
 
 				existingLinkState, ok := dest.linkMap[linkKey]
 				if !ok {
@@ -133,12 +131,12 @@ func (self *linkDestUpdate) ApplyListenerChanges(registry *linkRegistryImpl, des
 				} else {
 					log.Info("link already known")
 					if existingLinkState.listener.Address != listener.Address {
-						log.WithField("oldAddr", existingLinkState.listener.Address).
-							WithField("newAddr", listener.Address).
-							Info("link address changed, updating")
+						log.Info("link address changed, updating",
+							"oldAddr", existingLinkState.listener.Address,
+							"newAddr", listener.Address)
 						if existingLinkState.link != nil {
 							if err := existingLinkState.link.Close(); err != nil {
-								log.WithError(err).Error("error closing existing link")
+								log.Error("error closing existing link", "error", err)
 							}
 						}
 					}
@@ -161,9 +159,8 @@ func (self *linkDestUpdate) ApplyListenerChanges(registry *linkRegistryImpl, des
 			// this will prevent the link from being recreated once closed
 			delete(dest.linkMap, linkKey)
 			if v.link != nil {
-				log := pfxlog.Logger().WithField("routerId", self.id).
-					WithField("linkKey", linkKey)
-				log.Info("closing link as link groups no longer align")
+				linkLog.Info("closing link as link groups no longer align",
+					"routerId", self.id, "linkKey", linkKey)
 				_ = v.link.Close()
 			}
 		}
@@ -177,11 +174,12 @@ type updateLinkStatusForLink struct {
 
 func (self *updateLinkStatusForLink) Handle(registry *linkRegistryImpl) {
 	link := self.link
-	log := pfxlog.Logger().WithField("linkKey", link.Key()).WithField("linkId", link.Id())
+	log := linkLog.With("linkKey", link.Key(), "linkId", link.Id())
 	dest, found := registry.destinations[link.DestinationId()]
 	if !found {
 		if link.IsDialed() { // if link was created by listener, rather than dialer we may not have an entry for it
-			log.WithField("linkDest", link.DestinationId()).Warnf("unable to mark link as %s, link destination not present in registry", self.status)
+			log.Warn("unable to mark link, link destination not present in registry",
+				"linkDest", link.DestinationId(), "status", self.status)
 		}
 		return
 	}
@@ -189,7 +187,8 @@ func (self *updateLinkStatusForLink) Handle(registry *linkRegistryImpl) {
 	state, found := dest.linkMap[link.Key()]
 	if !found {
 		if link.IsDialed() { // if link was created by listener, rather than dialer we may not have an entry for it
-			log.WithField("linkDest", link.DestinationId()).Warnf("unable to mark link as %s, link state not present in registry", self.status)
+			log.Warn("unable to mark link, link state not present in registry",
+				"linkDest", link.DestinationId(), "status", self.status)
 		}
 		return
 	}
@@ -238,11 +237,11 @@ type addLinkFaultForReplacedLink struct {
 
 func (self *addLinkFaultForReplacedLink) Handle(registry *linkRegistryImpl) {
 	link := self.link
-	log := pfxlog.Logger().WithField("linkKey", link.Key()).WithField("linkId", link.Id())
+	log := linkLog.With("linkKey", link.Key(), "linkId", link.Id())
 	dest, found := registry.destinations[link.DestinationId()]
 	if !found {
 		if link.IsDialed() { // if link was created by listener, rather than dialer we may not have an entry for it
-			log.WithField("linkDest", link.DestinationId()).Info("link destination not present in registry")
+			log.Info("link destination not present in registry", "linkDest", link.DestinationId())
 		}
 		return
 	}
@@ -250,7 +249,7 @@ func (self *addLinkFaultForReplacedLink) Handle(registry *linkRegistryImpl) {
 	state, found := dest.linkMap[link.Key()]
 	if !found {
 		if link.IsDialed() { // if link was created by listener, rather than dialer we may not have an entry for it
-			log.WithField("linkDest", link.DestinationId()).Info("link state not present in registry")
+			log.Info("link state not present in registry", "linkDest", link.DestinationId())
 		}
 		return
 	}
@@ -342,12 +341,11 @@ func (self *markNewLinksNotified) Handle(*linkRegistryImpl) {
 		if pair.state.status == StatusEstablished && pair.link == pair.state.link {
 			pair.state.ctrlsNotified = true
 		} else {
-			pfxlog.Logger().
-				WithField("linkKey", pair.state.linkKey).
-				WithField("linkId", pair.link.Id()).
-				WithField("status", pair.state.status).
-				WithField("linkMatch", pair.link == pair.state.link).
-				Info("skipped marking link notified, state changed since collection")
+			linkLog.Info("skipped marking link notified, state changed since collection",
+				"linkKey", pair.state.linkKey,
+				"linkId", pair.link.Id(),
+				"status", pair.state.status,
+				"linkMatch", pair.link == pair.state.link)
 		}
 	}
 }
@@ -371,16 +369,16 @@ type linkConnStateChanged struct {
 
 func (self *linkConnStateChanged) Handle(registry *linkRegistryImpl) {
 	link := self.link
-	log := pfxlog.Logger().WithField("linkKey", link.Key()).WithField("linkId", link.Id())
+	log := linkLog.With("linkKey", link.Key(), "linkId", link.Id())
 	dest, found := registry.destinations[link.DestinationId()]
 	if !found {
-		log.WithField("linkDest", link.DestinationId()).Debug("ignoring conn state change, link destination not present in registry")
+		log.Debug("ignoring conn state change, link destination not present in registry", "linkDest", link.DestinationId())
 		return
 	}
 
 	state, found := dest.linkMap[link.Key()]
 	if !found {
-		log.WithField("linkDest", link.DestinationId()).Debug("ignoring conn state change, link state not present in registry")
+		log.Debug("ignoring conn state change, link state not present in registry", "linkDest", link.DestinationId())
 		return
 	}
 
