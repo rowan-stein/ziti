@@ -71,6 +71,10 @@ var m = &model.Model{
 	Scope: model.Scope{
 		Defaults: model.Variables{
 			"environment": "links-test",
+			// Size-rotate component logs: long chaos runs restart components
+			// constantly, so logs must survive restarts (not truncate) without
+			// growing unbounded. See zitilab.LogStrategy.
+			"logStrategy": "rotate",
 			"credentials": model.Variables{
 				"aws": model.Variables{
 					"managed_key": true,

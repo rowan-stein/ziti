@@ -26,6 +26,42 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// LogStrategy controls how a ziti component's stdout/stderr is written to its
+// log file. Set the "logStrategy" variable (per-component or model-wide) to one
+// of these values; the default is append.
+type LogStrategy string
+
+const (
+	// LogStrategyTruncate overwrites the log file on each (re)start (the old
+	// behavior). History is lost on restart.
+	LogStrategyTruncate LogStrategy = "truncate"
+	// LogStrategyAppend appends to the log file, preserving history across
+	// restarts. The file is not rotated and can grow unbounded over a long run.
+	LogStrategyAppend LogStrategy = "append"
+	// LogStrategyRotate pipes the log through "ziti ops log-pipe", size-rotating
+	// it (same lumberjack rotation as the controller's event/metrics logs). This
+	// preserves recent history across restarts without growing unbounded.
+	LogStrategyRotate LogStrategy = "rotate"
+)
+
+const (
+	logRotateMaxSizeMb  = 50
+	logRotateMaxBackups = 10
+)
+
+// resolveLogStrategy returns the component's configured log strategy, defaulting
+// to append.
+func resolveLogStrategy(c *model.Component) LogStrategy {
+	switch LogStrategy(strings.ToLower(c.GetStringVariableOr("logStrategy", string(LogStrategyAppend)))) {
+	case LogStrategyTruncate:
+		return LogStrategyTruncate
+	case LogStrategyRotate:
+		return LogStrategyRotate
+	default:
+		return LogStrategyAppend
+	}
+}
+
 func getZitiProcessFilter(c *model.Component, zitiType string) func(string) bool {
 	return func(s string) bool {
 		matches := strings.Contains(s, "ziti") &&
@@ -48,11 +84,23 @@ func startZitiComponent(c *model.Component, zitiType string, version string, con
 		useSudo = "sudo"
 	}
 
-	// Append (>>) rather than truncate (>) so a component's log survives restarts.
-	// Chaos restarts components frequently; truncating on each start discarded the
-	// pre-restart history that's often exactly what's needed to debug a failure.
-	serviceCmd := fmt.Sprintf("nohup %s %s %s run %s --cli-agent-alias %s --log-formatter json %s >> %s 2>&1 &",
-		useSudo, binaryPath, zitiType, extraArgs, c.Id, configPath, logsPath)
+	// Default to append so a component's log survives restarts. Chaos restarts
+	// components frequently; truncating on each start discarded the pre-restart
+	// history that's often exactly what's needed to debug a failure. Rotate adds
+	// size-rotation on top so long runs don't grow unbounded.
+	var logRedirect string
+	switch resolveLogStrategy(c) {
+	case LogStrategyTruncate:
+		logRedirect = fmt.Sprintf("> %s 2>&1", logsPath)
+	case LogStrategyRotate:
+		logRedirect = fmt.Sprintf("2>&1 | %s ops log-pipe %s --max-size-mb %d --max-backups %d",
+			binaryPath, logsPath, logRotateMaxSizeMb, logRotateMaxBackups)
+	default: // append
+		logRedirect = fmt.Sprintf(">> %s 2>&1", logsPath)
+	}
+
+	serviceCmd := fmt.Sprintf("nohup %s %s %s run %s --cli-agent-alias %s --log-formatter json %s %s &",
+		useSudo, binaryPath, zitiType, extraArgs, c.Id, configPath, logRedirect)
 
 	if quiet, _ := c.GetBoolVariable("quiet_startup"); !quiet {
 		logrus.Info(serviceCmd)
