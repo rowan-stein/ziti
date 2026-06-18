@@ -193,7 +193,8 @@ func (self *CtrlAccepter) Bind(binding channel.Binding) error {
 
 	r.Control = ch.(channel.MultiChannel).GetUnderlayHandler().(ctrlchan.CtrlChannel)
 	r.ConnectTime = time.Now()
-	if err = newBindHandler(self.heartbeatOptions, r, self.network, self.xctrls).BindChannel(binding); err != nil {
+	// WithSlowHandlerDiagnostic is temporary - see handler_diagnostic.go for removal criteria.
+	if err = WithSlowHandlerDiagnostic(newBindHandler(self.heartbeatOptions, r, self.network, self.xctrls)).BindChannel(binding); err != nil {
 		return errors.Wrap(err, "error binding router")
 	}
 
