@@ -159,7 +159,12 @@ func (r *EnrollmentRouter) allowNonAdminEnrollmentForIdentity(ae *env.AppEnv, rc
 	}
 
 	if identityId != "" {
-		if identity, _ := ae.Managers.Identity.Read(identityId); identity != nil && identity.IsAdmin {
+		identity, err := ae.Managers.Identity.Read(identityId)
+		if err != nil {
+			rc.RespondWithError(err)
+			return false
+		}
+		if identity != nil && identity.IsAdmin {
 			rc.RespondWithError(nonAdminNotAllowedError(errors.New("non-admins may not manage enrollments for admin identities")))
 			return false
 		}
